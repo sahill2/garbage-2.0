@@ -19,6 +19,19 @@ export const connectDB = async (): Promise<void> => {
       const insertResult = await testCol.insertOne({ ping: true, timestamp: new Date() });
       await testCol.deleteOne({ _id: insertResult.insertedId });
       console.log('[Database] MongoDB Atlas operation verification: read/write check passed.');
+
+      // Safe migration: ensure existing drivers and admins have emailVerified = true
+      const usersCol = mongoose.connection.db.collection('users');
+      const result = await usersCol.updateMany(
+        { 
+          role: { $in: ['DRIVER', 'ADMIN', 'driver', 'admin'] },
+          emailVerified: { $exists: false }
+        },
+        { $set: { emailVerified: true } }
+      );
+      if (result.modifiedCount > 0) {
+        console.log(`[Database Migration] marked ${result.modifiedCount} existing drivers/admins as emailVerified.`);
+      }
     }
   } catch (error: any) {
     // Log only the safe error message, preventing connection strings or passwords from being exposed

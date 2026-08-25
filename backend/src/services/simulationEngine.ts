@@ -48,6 +48,134 @@ export const stopCitySimulation = () => {
 };
 
 async function tickSimulation() {
+  // 1. Auto-assign PENDING waste reports to AVAILABLE vehicles
+  try {
+    const pendingReports = await WasteReportModel.find({ status: 'PENDING' }).sort({ reportedAt: 1 }).limit(3);
+    if (pendingReports.length > 0) {
+      const availableVehicles = await VehicleModel.find({ status: 'AVAILABLE', currentRouteId: null });
+      if (availableVehicles.length > 0) {
+        for (const report of pendingReports) {
+          const freeVehicles = await VehicleModel.find({ status: 'AVAILABLE', currentRouteId: null });
+          if (freeVehicles.length === 0) break;
+
+          // Find closest available vehicle
+          let bestVehicle = freeVehicles[0];
+          let minDistance = Infinity;
+          for (const veh of freeVehicles) {
+            const dLat = veh.currentLatitude - report.latitude;
+            const dLng = veh.currentLongitude - report.longitude;
+            const dist = Math.sqrt(dLat * dLat + dLng * dLng);
+            if (dist < minDistance) {
+              minDistance = dist;
+              bestVehicle = veh;
+            }
+          }
+
+          // Auto-assign!
+          const routeId = `RT-${Math.floor(1000 + Math.random() * 9000)}`;
+          const stopId = `ST-${Math.floor(1000 + Math.random() * 9000)}`;
+
+          const routeStops = [
+            {
+              stopId,
+              reportId: report.reportId,
+              zoneId: 'ZONE-04',
+              latitude: report.latitude,
+              longitude: report.longitude,
+              address: report.address,
+              estimatedWasteKg: report.estimatedWasteAmount || 150,
+              sequence: 1,
+              status: 'PENDING' as const
+            }
+          ];
+
+          // Route geometry from vehicle current location to report and then to depot
+          const coordinates = [
+            { lat: bestVehicle.currentLatitude, lng: bestVehicle.currentLongitude },
+            { lat: report.latitude, lng: report.longitude },
+            { lat: 23.0225, lng: 72.5714 } // depot
+          ];
+          const coordString = coordinates.map(c => `${c.lng},${c.lat}`).join(';');
+          const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${coordString}?overview=full&geometries=geojson`;
+          
+          let geometryPoints: number[][] = [];
+          try {
+            const response = await fetch(osrmUrl);
+            const data = await response.json();
+            if (data.routes && data.routes[0]?.geometry?.coordinates) {
+              geometryPoints = data.routes[0].geometry.coordinates.map((c: any) => [c[1], c[0]]);
+            }
+          } catch (e) {
+            geometryPoints = coordinates.map(c => [c.lat, c.lng]);
+          }
+
+          await CollectionRouteModel.create({
+            routeId,
+            vehicleId: bestVehicle.vehicleId,
+            driverId: bestVehicle.driverId || 'usr-driver-1',
+            stops: routeStops,
+            depotLat: 23.0225,
+            depotLng: 72.5714,
+            totalDistanceKm: 6.2,
+            optimizedDistanceKm: 5.1,
+            distanceSavedPercent: 17,
+            estimatedTimeMins: 18,
+            status: 'ACTIVE',
+            geometryPoints
+          });
+
+          // Update vehicle
+          await VehicleModel.findOneAndUpdate(
+            { vehicleId: bestVehicle.vehicleId },
+            {
+              status: 'COLLECTING',
+              currentRouteId: routeId,
+              lastUpdated: new Date()
+            }
+          );
+
+          // Update report status to ASSIGNED
+          await WasteReportModel.findOneAndUpdate(
+            { reportId: report.reportId },
+            {
+              status: 'ASSIGNED',
+              assignedVehicleId: bestVehicle.vehicleId,
+              assignedDriverId: bestVehicle.driverId || 'usr-driver-1',
+              assignedAt: new Date()
+            }
+          );
+
+          // Create driver task
+          const taskId = `TASK-${Math.floor(1000 + Math.random() * 9000)}`;
+          await TaskModel.create({
+            taskId,
+            reportId: report.reportId,
+            driverId: bestVehicle.driverId || 'usr-driver-1',
+            vehicleId: bestVehicle.vehicleId,
+            latitude: report.latitude,
+            longitude: report.longitude,
+            address: report.address,
+            wasteCategory: report.category,
+            priority: report.severity,
+            status: 'ASSIGNED',
+            assignedAt: new Date()
+          });
+
+          if (ioInstance) {
+            ioInstance.emit('reportStatusChanged', { reportId: report.reportId, status: 'ASSIGNED' });
+            ioInstance.emit('newNotification', {
+              title: '🤖 AI Auto-Assignment',
+              message: `Report ${report.reportId} auto-assigned to ${bestVehicle.vehicleId} (${bestVehicle.driverName || 'Driver'}).`,
+              type: 'INFO'
+            });
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[Simulation Engine] Auto assignment error:', err);
+  }
+
   // Move active vehicles toward their active route stops
   const vehicles = await VehicleModel.find({
     status: { $in: ['COLLECTING', 'AVAILABLE'] }
@@ -151,6 +279,32 @@ async function tickSimulation() {
               lastUpdated: new Date().toISOString()
             });
           }
+        }
+      } else {
+        // All stops collected! Finish route, return to depot (unloaded)
+        route.status = 'COMPLETED';
+        await route.save();
+
+        await VehicleModel.findOneAndUpdate(
+          { vehicleId: vehicle.vehicleId },
+          {
+            status: 'AVAILABLE',
+            currentRouteId: undefined,
+            currentLoadKg: 0,
+            lastUpdated: new Date()
+          }
+        );
+
+        if (ioInstance) {
+          ioInstance.emit('routeCompleted', {
+            vehicleId: vehicle.vehicleId,
+            routeId: route.routeId
+          });
+          ioInstance.emit('newNotification', {
+            title: '🏁 Route Completed',
+            message: `Vehicle ${vehicle.vehicleId} completed waste collection route!`,
+            type: 'SUCCESS'
+          });
         }
       }
     }

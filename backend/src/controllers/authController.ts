@@ -46,8 +46,8 @@ export const register = async (req: Request, res: Response) => {
 
     const targetRole = role.toUpperCase() as UserRole;
 
-    if (targetRole === 'CITIZEN') {
-      console.log('[OTP] Registration request received');
+    if (targetRole === 'CITIZEN' || targetRole === 'DRIVER') {
+      console.log(`[OTP] Registration request received for role: ${targetRole}`);
       
       // Generate OTP and hash it
       const otp = generateOTP();
@@ -63,6 +63,7 @@ export const register = async (req: Request, res: Response) => {
         {
           name,
           passwordHash,
+          role: targetRole,
           phone: phone || '',
           address: address || '',
           profilePhoto: profilePhoto || '',
@@ -102,7 +103,7 @@ export const register = async (req: Request, res: Response) => {
         email: normalizedEmail
       });
     } else {
-      // Normal creation for non-citizen roles
+      // Normal creation for non-citizen/driver roles
       const newUser = await UserModel.create({
         name,
         email: normalizedEmail,
@@ -179,11 +180,13 @@ export const verifyEmail = async (req: Request, res: Response) => {
       });
     }
 
-    // Find and update or create the active citizen user
+    // Find and update or create the active user
     let user = await UserModel.findOne({ email: record.email });
+    const userRole = (record.role || 'CITIZEN').toUpperCase() as UserRole;
     if (user) {
       user.name = record.name;
       user.passwordHash = record.passwordHash;
+      user.role = userRole;
       user.phone = record.phone || '';
       user.address = record.address || '';
       user.profilePhoto = record.profilePhoto || '';
@@ -194,7 +197,7 @@ export const verifyEmail = async (req: Request, res: Response) => {
         name: record.name,
         email: record.email,
         passwordHash: record.passwordHash,
-        role: 'CITIZEN',
+        role: userRole,
         phone: record.phone || '',
         address: record.address || '',
         profilePhoto: record.profilePhoto || '',
@@ -204,7 +207,7 @@ export const verifyEmail = async (req: Request, res: Response) => {
 
     await EmailVerificationOTPModel.deleteOne({ email: normalizedEmail });
 
-    const token = generateToken(user._id.toString(), user.email, 'CITIZEN');
+    const token = generateToken(user._id.toString(), user.email, userRole);
 
     return res.status(200).json({
       success: true,
@@ -214,7 +217,7 @@ export const verifyEmail = async (req: Request, res: Response) => {
         _id: user._id.toString(),
         name: user.name,
         email: user.email,
-        role: 'CITIZEN',
+        role: userRole,
         phone: user.phone,
         address: user.address,
         profilePhoto: user.profilePhoto,
@@ -322,6 +325,11 @@ export const login = async (req: Request, res: Response) => {
 
     if (!isMatch) {
       return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+    }
+
+    if ((targetRole === 'CITIZEN' || targetRole === 'DRIVER') && user.emailVerified === false) {
+      console.log(`[Auth Login API] Blocked unverified login attempt for: ${normalizedEmail}`);
+      return res.status(403).json({ success: false, message: 'Please verify your email before logging in.' });
     }
 
     const token = generateToken(user._id.toString(), user.email, targetRole);

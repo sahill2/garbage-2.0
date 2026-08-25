@@ -5,7 +5,7 @@ import { UserModel } from '../models/User';
 import { VehicleModel } from '../models/Vehicle';
 import { runWasteAnalysisAgent } from '../services/agentEngine';
 import { AuthRequest } from '../middleware/auth';
-import { getQueryId } from '../utils/db';
+import { getQueryId, getQueryIds } from '../utils/db';
 
 // Access the global Socket.IO instance set by server.ts
 let ioInstance: any = null;
@@ -274,5 +274,253 @@ export const deleteReport = async (req: Request, res: Response) => {
     return res.json({ success: true, message: 'Report deleted' });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message || 'Failed to delete report' });
+  }
+};
+
+import mongoose from 'mongoose';
+
+export const getDistanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+  const R = 6371000; // Earth's radius in meters
+  const phi1 = (lat1 * Math.PI) / 180;
+  const phi2 = (lat2 * Math.PI) / 180;
+  const deltaPhi = ((lat2 - lat1) * Math.PI) / 180;
+  const deltaLambda = ((lon2 - lon1) * Math.PI) / 180;
+
+  const a =
+    Math.sin(deltaPhi / 2) * Math.sin(deltaPhi / 2) +
+    Math.cos(phi1) * Math.cos(phi2) * Math.sin(deltaLambda / 2) * Math.sin(deltaLambda / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+  return R * c; // in meters
+};
+
+export const groupReportsIntoClusters = (reports: any[], radiusMeters = 100): any[] => {
+  const clusters: any[] = [];
+
+  for (const report of reports) {
+    let matchedCluster: any = null;
+
+    for (const cluster of clusters) {
+      if (report.latitude && report.longitude && cluster.latitude && cluster.longitude) {
+        const dist = getDistanceMeters(report.latitude, report.longitude, cluster.latitude, cluster.longitude);
+        if (dist <= radiusMeters) {
+          matchedCluster = cluster;
+          break;
+        }
+      } else {
+        const normAddr1 = report.address.toLowerCase().trim();
+        const normAddr2 = cluster.location.toLowerCase().trim();
+        if (normAddr1 === normAddr2) {
+          matchedCluster = cluster;
+          break;
+        }
+      }
+    }
+
+    if (matchedCluster) {
+      matchedCluster.reports.push(report);
+      matchedCluster.reportIds.push(report._id.toString());
+      matchedCluster.reportCount += 1;
+      matchedCluster.estimatedWasteAmount += (report.estimatedWasteAmount || 0);
+
+      if (!matchedCluster.wasteCategories.includes(report.category)) {
+        matchedCluster.wasteCategories.push(report.category);
+      }
+
+      if (report.priorityScore > matchedCluster.priority) {
+        matchedCluster.priority = report.priorityScore;
+      }
+
+      // Recalculate average center
+      const totalLat = matchedCluster.reports.reduce((sum: number, r: any) => sum + r.latitude, 0);
+      const totalLng = matchedCluster.reports.reduce((sum: number, r: any) => sum + r.longitude, 0);
+      matchedCluster.latitude = totalLat / matchedCluster.reportCount;
+      matchedCluster.longitude = totalLng / matchedCluster.reportCount;
+
+      // Status aggregation
+      if (report.status === 'IN_PROGRESS' || matchedCluster.status === 'IN_PROGRESS') {
+        matchedCluster.status = 'IN_PROGRESS';
+      } else if (report.status === 'ASSIGNED' || matchedCluster.status === 'ASSIGNED') {
+        matchedCluster.status = 'ASSIGNED';
+      } else if (report.status === 'VERIFIED' || matchedCluster.status === 'VERIFIED') {
+        matchedCluster.status = 'VERIFIED';
+      }
+    } else {
+      clusters.push({
+        clusterId: `CL-${new mongoose.Types.ObjectId().toString().substring(18, 24).toUpperCase()}`,
+        location: report.address,
+        latitude: report.latitude,
+        longitude: report.longitude,
+        reportCount: 1,
+        priority: report.priorityScore || 50,
+        estimatedWasteAmount: report.estimatedWasteAmount || 50,
+        wasteCategories: [report.category],
+        reportIds: [report._id.toString()],
+        reports: [report],
+        assignedVehicleId: report.assignedVehicleId,
+        assignedDriverId: report.assignedDriverId,
+        status: report.status || 'PENDING'
+      });
+    }
+  }
+
+  return clusters;
+};
+
+export const getReportClusters = async (req: Request, res: Response) => {
+  try {
+    const reports = await WasteReportModel.find({
+      status: { $nin: ['RESOLVED', 'REJECTED'] }
+    }).sort({ reportedAt: -1 }).lean();
+
+    const clusters = groupReportsIntoClusters(reports);
+    return res.json({ success: true, count: clusters.length, clusters });
+  } catch (error: any) {
+    console.error('[Get Clusters Error]:', error);
+    return res.status(500).json({ success: false, message: error.message || 'Failed to fetch clusters' });
+  }
+};
+
+export const dispatchCluster = async (req: AuthRequest, res: Response) => {
+  try {
+    const { reportIds, assignedVehicleId } = req.body;
+
+    if (!reportIds || !Array.isArray(reportIds) || reportIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'reportIds array is required.' });
+    }
+    if (!assignedVehicleId) {
+      return res.status(400).json({ success: false, message: 'assignedVehicleId is required.' });
+    }
+
+    // 1. Check if any report already has an active dispatch/task
+    const existingActiveTasks = await TaskModel.find({
+      $or: [
+        { reportId: { $in: reportIds } },
+        { reportIds: { $in: reportIds } }
+      ],
+      status: { $ne: 'COMPLETED' }
+    });
+
+    if (existingActiveTasks.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'This collection cluster already has an active dispatch.'
+      });
+    }
+
+    // 2. Fetch vehicle and driver
+    const vehicle = await VehicleModel.findOne({ vehicleId: assignedVehicleId });
+    if (!vehicle) {
+      return res.status(404).json({ success: false, message: 'Assigned vehicle not found.' });
+    }
+
+    if (!vehicle.driverId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vehicle cannot be dispatched. Please assign a driver to this vehicle first.'
+      });
+    }
+
+    const reports = await WasteReportModel.find({
+      _id: { $in: getQueryIds(reportIds) }
+    });
+
+    if (reports.length === 0) {
+      return res.status(404).json({ success: false, message: 'No reports found for the specified IDs.' });
+    }
+
+    // Find highest priority score and waste category
+    let maxPriority = 0;
+    let maxPriorityLevel = 'MEDIUM';
+    const categories: string[] = [];
+    let sumLat = 0;
+    let sumLng = 0;
+
+    for (const r of reports) {
+      sumLat += r.latitude;
+      sumLng += r.longitude;
+      if (!categories.includes(r.category)) {
+        categories.push(r.category);
+      }
+      if (r.priorityScore > maxPriority) {
+        maxPriority = r.priorityScore;
+        maxPriorityLevel = r.severity;
+      }
+    }
+
+    const centerLat = sumLat / reports.length;
+    const centerLng = sumLng / reports.length;
+
+    // Update vehicle status
+    vehicle.status = 'COLLECTING';
+    await vehicle.save();
+
+    // 3. Create Task
+    const taskId = `TASK-${Math.floor(1000 + Math.random() * 9500)}`;
+    const task = await TaskModel.create({
+      taskId,
+      reportId: reports[0].reportId, // main reference report
+      reportIds: reports.map(r => r.reportId),
+      driverId: vehicle.driverId,
+      vehicleId: assignedVehicleId,
+      latitude: centerLat,
+      longitude: centerLng,
+      address: reports[0].address || 'Collection Stop',
+      wasteCategory: categories.join(', '),
+      priority: maxPriorityLevel,
+      status: 'ASSIGNED',
+      assignedAt: new Date()
+    });
+
+    // 4. Update all reports
+    await WasteReportModel.updateMany(
+      { _id: { $in: reports.map(r => r._id) } },
+      {
+        status: 'ASSIGNED',
+        assignedVehicleId,
+        assignedDriverId: vehicle.driverId,
+        assignedAt: new Date()
+      }
+    );
+
+    console.log(`[Task Engine] Created cluster driver task ${taskId} linking ${reports.length} reports.`);
+
+    // Emit socket event to driver
+    if (ioInstance) {
+      ioInstance.emit('NEW_TASK', {
+        _id: task._id.toString(),
+        taskId: task.taskId,
+        reportId: task.reportId,
+        reportIds: task.reportIds,
+        driverId: task.driverId,
+        vehicleId: task.vehicleId,
+        latitude: task.latitude,
+        longitude: task.longitude,
+        address: task.address,
+        wasteCategory: task.wasteCategory,
+        priority: task.priority,
+        status: task.status
+      });
+
+      // Emit status updates for all individual reports
+      for (const r of reports) {
+        ioInstance.emit('REPORT_STATUS_UPDATED', {
+          _id: r._id.toString(),
+          reportId: r.reportId,
+          status: 'ASSIGNED',
+          assignedVehicleId,
+          assignedDriverId: vehicle.driverId
+        });
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: `Dispatched ${reports.length} reports to vehicle ${assignedVehicleId} under Task ${taskId}.`,
+      task
+    });
+  } catch (error: any) {
+    console.error('[Dispatch Cluster Error]:', error);
+    return res.status(500).json({ success: false, message: error.message || 'Failed to dispatch cluster' });
   }
 };

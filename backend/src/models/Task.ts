@@ -3,6 +3,8 @@ import mongoose, { Schema, Document } from 'mongoose';
 export interface ITaskDocument extends Document {
   taskId: string;
   reportId: string;
+  reportIds?: string[];
+  clusterId?: string;
   driverId: string;
   vehicleId: string;
   latitude: number;
@@ -21,6 +23,8 @@ const TaskSchema = new Schema<ITaskDocument>({
   _id: { type: Schema.Types.Mixed, default: () => new mongoose.Types.ObjectId().toString() } as any,
   taskId: { type: String, required: true, unique: true, index: true },
   reportId: { type: String, required: true, index: true },
+  reportIds: { type: [String], default: [] },
+  clusterId: { type: String, index: true },
   driverId: { type: String, required: true, index: true },
   vehicleId: { type: String, required: true },
   latitude: { type: Number, required: true },

@@ -13,3 +13,21 @@ export const getQueryId = (id: string | any) => {
   }
   return idStr;
 };
+
+/**
+ * Resolves an array of IDs to query against MongoDB, supporting both direct string and ObjectId formats.
+ * Returns a flat array of string and ObjectId values to be used directly in an $in query.
+ */
+export const getQueryIds = (ids: (string | any)[]) => {
+  if (!ids || !Array.isArray(ids)) return [];
+  const resolved: any[] = [];
+  for (const id of ids) {
+    if (!id) continue;
+    const idStr = id.toString();
+    resolved.push(idStr);
+    if (mongoose.Types.ObjectId.isValid(idStr)) {
+      resolved.push(new mongoose.Types.ObjectId(idStr));
+    }
+  }
+  return resolved;
+};

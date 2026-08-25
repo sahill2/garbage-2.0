@@ -1,9 +1,19 @@
 import { Router } from 'express';
-import { createReport, getReports, getReportById, updateReportStatus, deleteReport } from '../controllers/reportController';
+import { 
+  createReport, 
+  getReports, 
+  getReportById, 
+  updateReportStatus, 
+  deleteReport,
+  getReportClusters,
+  dispatchCluster
+} from '../controllers/reportController';
 import { authenticateJWT, authorizeRoles } from '../middleware/auth';
 
 const router = Router();
 
+router.get('/clusters', getReportClusters);
+router.post('/dispatch-cluster', authenticateJWT, authorizeRoles('ADMIN'), dispatchCluster);
 router.get('/', getReports);
 router.get('/:id', getReportById);
 router.post('/', authenticateJWT, createReport);

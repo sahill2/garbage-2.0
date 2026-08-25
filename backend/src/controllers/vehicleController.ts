@@ -3,7 +3,7 @@ import { VehicleModel } from '../models/Vehicle';
 import { WasteReportModel } from '../models/WasteReport';
 import { UserModel } from '../models/User';
 import { AuthRequest } from '../middleware/auth';
-import { getQueryId } from '../utils/db';
+import { getQueryId, getQueryIds } from '../utils/db';
 
 export const getVehicles = async (req: Request, res: Response) => {
   try {
@@ -119,17 +119,45 @@ export const updateVehicleLocation = async (req: Request, res: Response) => {
 
 export const recommendVehicle = async (req: Request, res: Response) => {
   try {
-    const { reportId } = req.body;
-    if (!reportId) {
-      return res.status(400).json({ success: false, message: 'reportId is required' });
+    const { reportId, reportIds } = req.body;
+    if (!reportId && (!reportIds || !Array.isArray(reportIds) || reportIds.length === 0)) {
+      return res.status(400).json({ success: false, message: 'reportId or reportIds array is required' });
     }
 
-    let report = await WasteReportModel.findOne({ _id: getQueryId(reportId) }).lean();
-    if (!report) {
-      report = await WasteReportModel.findOne({ reportId }).lean();
-    }
-    if (!report) {
-      return res.status(404).json({ success: false, message: 'Report not found' });
+    let reports: any[] = [];
+    let targetLat = 0;
+    let targetLng = 0;
+    let totalWaste = 0;
+
+    if (reportIds && reportIds.length > 0) {
+      reports = await WasteReportModel.find({
+        $or: [
+          { _id: { $in: getQueryIds(reportIds) } },
+          { reportId: { $in: reportIds } }
+        ]
+      }).lean();
+
+      if (reports.length === 0) {
+        return res.status(404).json({ success: false, message: 'Reports not found' });
+      }
+
+      totalWaste = reports.reduce((sum, r) => sum + (r.estimatedWasteAmount || 50), 0);
+      const totalLat = reports.reduce((sum, r) => sum + r.latitude, 0);
+      const totalLng = reports.reduce((sum, r) => sum + r.longitude, 0);
+      targetLat = totalLat / reports.length;
+      targetLng = totalLng / reports.length;
+    } else {
+      let report = await WasteReportModel.findOne({ _id: getQueryId(reportId) }).lean();
+      if (!report) {
+        report = await WasteReportModel.findOne({ reportId }).lean();
+      }
+      if (!report) {
+        return res.status(404).json({ success: false, message: 'Report not found' });
+      }
+      reports = [report];
+      totalWaste = report.estimatedWasteAmount || 50;
+      targetLat = report.latitude;
+      targetLng = report.longitude;
     }
 
     // Fetch available/collecting vehicles
@@ -146,15 +174,14 @@ export const recommendVehicle = async (req: Request, res: Response) => {
       });
     }
 
-    // Map to frontend expected candidate properties
+    // Map to candidates
     const candidates = vehicles.map((v: any) => {
-      const dLat = v.currentLatitude - (report as any).latitude;
-      const dLng = v.currentLongitude - (report as any).longitude;
+      const dLat = v.currentLatitude - targetLat;
+      const dLng = v.currentLongitude - targetLng;
       const dist = Math.sqrt(dLat * dLat + dLng * dLng);
-      // Roughly 111km per degree
       const distKm = Math.round(dist * 111 * 10) / 10;
       const remainingCapacity = v.capacityKg - v.currentLoadKg;
-      const isFeasible = remainingCapacity >= ((report as any).estimatedWasteAmount || 80);
+      const isFeasible = remainingCapacity >= totalWaste;
 
       return {
         vehicleId: v.vehicleId,
@@ -171,10 +198,43 @@ export const recommendVehicle = async (req: Request, res: Response) => {
     // Find best (feasible and closest and HAS A DRIVER)
     const feasibleWithDriver = candidates.filter(c => c.isFeasible && c.driverId);
     const fallbackWithDriver = candidates.filter(c => c.driverId);
-    const sorted = (feasibleWithDriver.length > 0 ? feasibleWithDriver : fallbackWithDriver.length > 0 ? fallbackWithDriver : candidates)
-      .sort((a, b) => a.distanceKm - b.distanceKm);
     
-    const bestCandidate = sorted[0];
+    let bestCandidate: any = null;
+    let recommendationMsg = '';
+    let multiRecommendedVehicles: any[] = [];
+
+    if (feasibleWithDriver.length > 0) {
+      // Normal single vehicle recommendation
+      const sorted = feasibleWithDriver.sort((a, b) => a.distanceKm - b.distanceKm);
+      bestCandidate = sorted[0];
+      recommendationMsg = `Nearest available ${bestCandidate.vehicleType} at ${bestCandidate.distanceKm} km with ${bestCandidate.remainingCapacityKg} kg remaining capacity.`;
+    } else if (fallbackWithDriver.length > 0) {
+      // Single vehicle capacity insufficient; sort by capacity descending to find largest truck first
+      const sortedByCapacity = [...fallbackWithDriver].sort((a, b) => b.remainingCapacityKg - a.remainingCapacityKg);
+      bestCandidate = sortedByCapacity[0];
+
+      // Greedily combine vehicles to satisfy total waste amount
+      let combinedCapacity = 0;
+      for (const v of sortedByCapacity) {
+        multiRecommendedVehicles.push(v);
+        combinedCapacity += v.remainingCapacityKg;
+        if (combinedCapacity >= totalWaste) {
+          break;
+        }
+      }
+
+      if (multiRecommendedVehicles.length > 1) {
+        const vehicleIds = multiRecommendedVehicles.map(v => v.vehicleId).join(' + ');
+        recommendationMsg = `Capacity Overflow: Total stop load (${totalWaste} kg) exceeds single truck capacity. Recommending ${vehicleIds} to assist.`;
+      } else {
+        recommendationMsg = `Nearest available ${bestCandidate.vehicleType} is recommended, but capacity (${bestCandidate.remainingCapacityKg} kg) is less than stop load (${totalWaste} kg).`;
+      }
+    } else {
+      const sorted = candidates.sort((a, b) => a.distanceKm - b.distanceKm);
+      bestCandidate = sorted[0];
+      recommendationMsg = `No drivers assigned. Nearest vehicle is ${bestCandidate.vehicleId} at ${bestCandidate.distanceKm} km.`;
+    }
+
     const etaMins = Math.max(5, Math.round(bestCandidate.distanceKm * 3));
 
     return res.json({
@@ -188,11 +248,13 @@ export const recommendVehicle = async (req: Request, res: Response) => {
         distanceKm: bestCandidate.distanceKm,
         estimatedArrivalMins: etaMins,
         remainingCapacityKg: bestCandidate.remainingCapacityKg,
-        reason: `Nearest available ${bestCandidate.vehicleType} at ${bestCandidate.distanceKm} km with ${bestCandidate.remainingCapacityKg} kg remaining capacity.`
+        reason: recommendationMsg,
+        recommendedVehicleIds: multiRecommendedVehicles.map(v => v.vehicleId)
       } : null,
       candidates
     });
   } catch (error: any) {
+    console.error('[Recommend Vehicle Error]:', error);
     return res.status(500).json({ success: false, message: error.message || 'Vehicle recommendation failed' });
   }
 };

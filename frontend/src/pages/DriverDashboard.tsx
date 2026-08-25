@@ -33,6 +33,7 @@ export const DriverDashboard: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [viewReportsOpen, setViewReportsOpen] = useState(false);
   const [gpsStatus, setGpsStatus] = useState<'LIVE' | 'SEARCHING' | 'DENIED' | 'UNAVAILABLE'>('SEARCHING');
   const [driverLat, setDriverLat] = useState<number>(23.0310);
   const [driverLng, setDriverLng] = useState<number>(72.5580);
@@ -461,7 +462,17 @@ export const DriverDashboard: React.FC = () => {
                 </div>
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <span className="text-[10px] text-slate-400 block">Report Reference</span>
-                  <span className="text-base font-mono font-black text-emerald-400">#{activeTask.reportId}</span>
+                  {activeTask.reportIds && activeTask.reportIds.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => setViewReportsOpen(!viewReportsOpen)}
+                      className="text-xs font-black text-emerald-400 underline hover:text-emerald-300 block text-left mt-1"
+                    >
+                      {activeTask.reportIds.length} complaints {viewReportsOpen ? '▲' : '▼'}
+                    </button>
+                  ) : (
+                    <span className="text-base font-mono font-black text-emerald-400 mt-1 block">#{activeTask.reportId}</span>
+                  )}
                 </div>
                 <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <span className="text-[10px] text-slate-400 block">Truck Load Space</span>
@@ -469,6 +480,23 @@ export const DriverDashboard: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Collapsible panel showing linked complaints */}
+            {viewReportsOpen && activeTask.reportIds && activeTask.reportIds.length > 1 && (
+              <div className="bg-slate-950 p-4 rounded-2xl border border-slate-850 space-y-2 text-xs">
+                <div className="font-bold text-slate-400 border-b border-slate-800 pb-1">
+                  Complaints to resolve at this stop:
+                </div>
+                <div className="space-y-1.5 max-h-32 overflow-y-auto font-mono text-[11px]">
+                  {activeTask.reportIds.map((rid: string) => (
+                    <div key={rid} className="text-emerald-400 font-bold flex items-center gap-1.5">
+                      <span>&bull;</span>
+                      <span>#{rid}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* HIGH-CONTRAST BIG BUTTON */}
             <div className="pt-4">

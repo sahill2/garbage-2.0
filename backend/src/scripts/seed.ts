@@ -22,18 +22,15 @@ export const seedDatabase = async () => {
       name: 'Municipal Admin (Command Center)',
       passwordHash,
       role: 'ADMIN',
-      phone: '+91 98765 43210'
+      phone: '+91 98765 43210',
+      emailVerified: true
     },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
   console.log('[Seed Engine] Municipal Admin user (admin@ecoroute.gov.in) verified/updated successfully.');
 
-  // Only seed additional synthetic demo data if database is empty (excluding the admin we just created/updated)
-  const userCount = await UserModel.countDocuments();
-  if (userCount > 1) {
-    console.log('[Seed Engine] Database already has other users. Skipping additional demo data seeding.');
-    return;
-  }
+  // Always run demo data seeding to ensure clean, pre-assigned data
+  console.log('[Seed Engine] Bypassing empty check to force rebuild synthetic demo dataset.');
 
   console.log('[Seed Engine] Generating realistic synthetic dataset for EcoRoute AI...');
 
@@ -98,6 +95,8 @@ export const seedDatabase = async () => {
       passwordHash,
       role: 'DRIVER',
       phone: `+91 98989 ${10000 + i}`,
+      emailVerified: true,
+      assignedVehicleId: `TRUCK-0${i}`,
       createdAt: new Date().toISOString()
     });
   }
@@ -113,6 +112,7 @@ export const seedDatabase = async () => {
       passwordHash,
       role: 'CITIZEN',
       phone: `+91 98123 ${20000 + i}`,
+      emailVerified: true,
       createdAt: new Date().toISOString()
     });
   }
@@ -135,6 +135,8 @@ export const seedDatabase = async () => {
       currentLongitude: randZone.centerLng + (Math.random() - 0.5) * 0.01,
       status: 'AVAILABLE' as VehicleStatus,
       fuelLevel: Math.floor(60 + Math.random() * 38),
+      driverId: `usr-driver-${vNum}`,
+      driverName: driverNames[idx],
       lastUpdated: new Date().toISOString()
     };
   });

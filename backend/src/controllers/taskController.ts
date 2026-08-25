@@ -91,14 +91,18 @@ export const updateTaskStatus = async (req: AuthRequest, res: Response) => {
       reportStatus = 'IN_PROGRESS';
     }
 
+    const reportIdsToUpdate = task.reportIds && task.reportIds.length > 0
+      ? task.reportIds
+      : [task.reportId];
+
     if (reportStatus) {
       const updateFields: any = { status: reportStatus };
       if (reportStatus === 'RESOLVED') {
         updateFields.resolvedAt = new Date();
       }
 
-      await WasteReportModel.findOneAndUpdate(
-        { reportId: task.reportId },
+      await WasteReportModel.updateMany(
+        { reportId: { $in: reportIdsToUpdate } },
         updateFields
       );
     }
@@ -117,6 +121,7 @@ export const updateTaskStatus = async (req: AuthRequest, res: Response) => {
       io.emit('TASK_STATUS_UPDATED', {
         taskId: task.taskId,
         reportId: task.reportId,
+        reportIds: task.reportIds,
         driverId: task.driverId,
         vehicleId: task.vehicleId,
         status: task.status,
@@ -124,10 +129,12 @@ export const updateTaskStatus = async (req: AuthRequest, res: Response) => {
       });
 
       if (reportStatus) {
-        io.emit('REPORT_STATUS_UPDATED', {
-          reportId: task.reportId,
-          status: reportStatus
-        });
+        for (const rid of reportIdsToUpdate) {
+          io.emit('REPORT_STATUS_UPDATED', {
+            reportId: rid,
+            status: reportStatus
+          });
+        }
       }
     }
 

@@ -4,6 +4,7 @@ export interface IEmailVerificationOTP extends Document {
   email: string;
   name: string;
   passwordHash: string;
+  role?: string;
   phone?: string;
   address?: string;
   profilePhoto?: string;
@@ -19,6 +20,7 @@ const EmailVerificationOTPSchema = new Schema<IEmailVerificationOTP>({
   email: { type: String, required: true, unique: true, index: true },
   name: { type: String, required: true },
   passwordHash: { type: String, required: true },
+  role: { type: String, default: 'CITIZEN' },
   phone: { type: String, default: '' },
   address: { type: String, default: '' },
   profilePhoto: { type: String, default: '' },

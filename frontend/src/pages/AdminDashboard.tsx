@@ -41,8 +41,102 @@ export const AdminDashboard: React.FC = () => {
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
 
+  // Cluster Expansion State
+  const [expandedClusters, setExpandedClusters] = useState<string[]>([]);
+  const toggleClusterExpanded = (clusterId: string) => {
+    setExpandedClusters(prev => 
+      prev.includes(clusterId) ? prev.filter(id => id !== clusterId) : [...prev, clusterId]
+    );
+  };
+
+  const getDistanceMeters = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+    const R = 6371000; // Earth's radius in meters
+    const phi1 = (lat1 * Math.PI) / 180;
+    const phi2 = (lat2 * Math.PI) / 180;
+    const deltaPhi = ((lat2 - lat1) * Math.PI) / 180;
+    const deltaLambda = ((lon2 - lon1) * Math.PI) / 180;
+
+    const a =
+      Math.sin(deltaPhi / 2) * Math.sin(deltaPhi / 2) +
+      Math.cos(phi1) * Math.cos(phi2) * Math.sin(deltaLambda / 2) * Math.sin(deltaLambda / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+    return R * c;
+  };
+
+  const getClusters = (reportsList: WasteReport[]): any[] => {
+    const clustersList: any[] = [];
+
+    for (const report of reportsList) {
+      let matchedCluster: any = null;
+
+      for (const cluster of clustersList) {
+        if (report.latitude && report.longitude && cluster.latitude && cluster.longitude) {
+          const dist = getDistanceMeters(report.latitude, report.longitude, cluster.latitude, cluster.longitude);
+          if (dist <= 100) {
+            matchedCluster = cluster;
+            break;
+          }
+        } else {
+          const normAddr1 = report.address.toLowerCase().trim();
+          const normAddr2 = cluster.location.toLowerCase().trim();
+          if (normAddr1 === normAddr2) {
+            matchedCluster = cluster;
+            break;
+          }
+        }
+      }
+
+      if (matchedCluster) {
+        matchedCluster.reports.push(report);
+        matchedCluster.reportIds.push(report._id || report.reportId);
+        matchedCluster.reportCount += 1;
+        matchedCluster.estimatedWasteAmount += (report.estimatedWasteAmount || 0);
+
+        if (!matchedCluster.wasteCategories.includes(report.category)) {
+          matchedCluster.wasteCategories.push(report.category);
+        }
+
+        if (report.priorityScore > matchedCluster.priority) {
+          matchedCluster.priority = report.priorityScore;
+        }
+
+        const totalLat = matchedCluster.reports.reduce((sum: number, r: any) => sum + r.latitude, 0);
+        const totalLng = matchedCluster.reports.reduce((sum: number, r: any) => sum + r.longitude, 0);
+        matchedCluster.latitude = totalLat / matchedCluster.reportCount;
+        matchedCluster.longitude = totalLng / matchedCluster.reportCount;
+
+        if (report.status === 'IN_PROGRESS' || matchedCluster.status === 'IN_PROGRESS') {
+          matchedCluster.status = 'IN_PROGRESS';
+        } else if (report.status === 'ASSIGNED' || matchedCluster.status === 'ASSIGNED') {
+          matchedCluster.status = 'ASSIGNED';
+        } else if (report.status === 'VERIFIED' || matchedCluster.status === 'VERIFIED') {
+          matchedCluster.status = 'VERIFIED';
+        }
+      } else {
+        clustersList.push({
+          clusterId: `CL-${(report._id || report.reportId).substring(18, 24).toUpperCase() || 'STOP'}`,
+          location: report.address,
+          latitude: report.latitude,
+          longitude: report.longitude,
+          reportCount: 1,
+          priority: report.priorityScore || 50,
+          estimatedWasteAmount: report.estimatedWasteAmount || 50,
+          wasteCategories: [report.category],
+          reportIds: [report._id || report.reportId],
+          reports: [report],
+          assignedVehicleId: report.assignedVehicleId,
+          assignedDriverId: report.assignedDriverId,
+          status: report.status || 'PENDING'
+        });
+      }
+    }
+
+    return clustersList;
+  };
+
   // Vehicle Dispatch Modal State
-  const [selectedReportForDispatch, setSelectedReportForDispatch] = useState<WasteReport | null>(null);
+  const [selectedClusterForDispatch, setSelectedClusterForDispatch] = useState<any | null>(null);
   const [recommendationData, setRecommendationData] = useState<any>(null);
   const [selectedVehicleId, setSelectedVehicleId] = useState<string>('');
   const [selectedDriverId, setSelectedDriverId] = useState<string>('');
@@ -115,9 +209,27 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  // Open Recommendation Modal for a Report
-  const handleOpenDispatchModal = async (report: WasteReport) => {
-    setSelectedReportForDispatch(report);
+  // Open Recommendation Modal for a Report or Cluster Stop
+  const handleOpenDispatchModal = async (clusterOrReport: any) => {
+    const cluster = clusterOrReport.reportIds 
+      ? clusterOrReport 
+      : {
+          clusterId: `CL-${(clusterOrReport._id || clusterOrReport.reportId).substring(18, 24).toUpperCase()}`,
+          location: clusterOrReport.address,
+          latitude: clusterOrReport.latitude,
+          longitude: clusterOrReport.longitude,
+          reportCount: 1,
+          priority: clusterOrReport.priorityScore || 50,
+          estimatedWasteAmount: clusterOrReport.estimatedWasteAmount || 50,
+          wasteCategories: [clusterOrReport.category],
+          reportIds: [clusterOrReport._id || clusterOrReport.reportId],
+          reports: [clusterOrReport],
+          assignedVehicleId: clusterOrReport.assignedVehicleId,
+          assignedDriverId: clusterOrReport.assignedDriverId,
+          status: clusterOrReport.status || 'PENDING'
+        };
+
+    setSelectedClusterForDispatch(cluster);
     setRecommendationData(null);
     setSelectedVehicleId('');
     setSelectedDriverId('');
@@ -125,7 +237,7 @@ export const AdminDashboard: React.FC = () => {
     setDispatchSuccess(null);
 
     try {
-      const res = await api.post('/vehicles/recommend', { reportId: report.reportId });
+      const res = await api.post('/vehicles/recommend', { reportIds: cluster.reportIds });
       if (res.data.success) {
         setRecommendationData(res.data);
         let defaultVehicleId = '';
@@ -173,8 +285,8 @@ export const AdminDashboard: React.FC = () => {
       loadDashboardData();
       
       // Refresh candidates list in modal
-      if (selectedReportForDispatch) {
-        const res = await api.post('/vehicles/recommend', { reportId: selectedReportForDispatch.reportId });
+      if (selectedClusterForDispatch) {
+        const res = await api.post('/vehicles/recommend', { reportIds: selectedClusterForDispatch.reportIds });
         if (res.data.success) {
           setRecommendationData(res.data);
           const updatedCandidate = res.data.candidates.find((c: any) => c.vehicleId === selectedVehicleId);
@@ -191,26 +303,25 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  // Confirm Dispatch of Vehicle to Report
+  // Confirm Dispatch of Vehicle to Stop Stop
   const handleConfirmDispatch = async () => {
-    if (!selectedReportForDispatch || !selectedVehicleId || !selectedDriverId) return;
+    if (!selectedClusterForDispatch || !selectedVehicleId || !selectedDriverId) return;
     setDispatching(true);
 
     try {
-      await api.put(`/reports/${selectedReportForDispatch.reportId}`, {
-        status: 'ASSIGNED',
-        assignedVehicleId: selectedVehicleId,
-        assignedDriverId: selectedDriverId
+      await api.post('/reports/dispatch-cluster', {
+        reportIds: selectedClusterForDispatch.reportIds,
+        assignedVehicleId: selectedVehicleId
       });
 
-      setDispatchSuccess(`Report #${selectedReportForDispatch.reportId} assigned successfully!`);
+      setDispatchSuccess(`Collection stop #${selectedClusterForDispatch.clusterId} dispatched successfully!`);
       loadDashboardData();
       setTimeout(() => {
-        setSelectedReportForDispatch(null);
+        setSelectedClusterForDispatch(null);
         setDispatchSuccess(null);
       }, 1500);
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Failed to assign vehicle');
+      alert(err.response?.data?.message || 'Failed to dispatch collection stop');
     } finally {
       setDispatching(false);
     }
@@ -490,68 +601,116 @@ export const AdminDashboard: React.FC = () => {
           <table className="w-full text-left text-xs border-collapse">
             <thead>
               <tr className="border-b border-slate-800 text-slate-400 font-extrabold text-[11px] uppercase tracking-wider">
-                <th className="py-3 px-3">Report ID</th>
-                <th className="py-3 px-3">Category</th>
-                <th className="py-3 px-3">Severity / Priority</th>
-                <th className="py-3 px-3">Location Address</th>
+                <th className="py-3 px-3">Stop ID</th>
+                <th className="py-3 px-3">Categories</th>
+                <th className="py-3 px-3">Highest Priority</th>
+                <th className="py-3 px-3">Location Center</th>
                 <th className="py-3 px-3">Status</th>
                 <th className="py-3 px-3">Assigned Truck</th>
                 <th className="py-3 px-3 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 font-medium">
-              {filteredReports.slice(0, 10).map((r) => (
-                <tr key={r._id || r.reportId} className="hover:bg-slate-850/50 transition-colors">
-                  <td className="py-3 px-3 font-mono font-black text-emerald-400">{r.reportId}</td>
-                  <td className="py-3 px-3 text-slate-200">{r.category}</td>
-                  <td className="py-3 px-3">
-                    <span className={`inline-flex items-center gap-1 font-bold ${
-                      r.severity === 'CRITICAL' ? 'text-rose-400' :
-                      r.severity === 'HIGH' ? 'text-amber-400' :
-                      r.severity === 'MEDIUM' ? 'text-yellow-400' : 'text-slate-400'
-                    }`}>
-                      {r.severity} ({r.priorityScore}/100)
-                    </span>
-                  </td>
-                  <td className="py-3 px-3 text-slate-300 max-w-xs truncate">{r.address}</td>
-                  <td className="py-3 px-3">
-                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
-                      r.status === 'RESOLVED' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' :
-                      r.status === 'ASSIGNED' ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30' :
-                      'bg-amber-500/20 text-amber-400 border-amber-500/30'
-                    }`}>
-                      {r.status}
-                    </span>
-                  </td>
-                  <td className="py-3 px-3 font-bold text-cyan-400">
-                    {r.assignedVehicleId || <span className="text-slate-500 font-normal">Unassigned</span>}
-                  </td>
-                  <td className="py-3 px-3 text-right">
-                    {r.status === 'PENDING' ? (
-                      <button
-                        onClick={() => handleOpenDispatchModal(r)}
-                        className="py-1.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] transition-all shadow-md shadow-emerald-500/10"
-                      >
-                        Recommend Vehicle
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => handleOpenDispatchModal(r)}
-                        className="py-1.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-[11px] transition-all border border-slate-700"
-                      >
-                        Re-assign
-                      </button>
+              {getClusters(filteredReports).map((cluster) => {
+                const isExpanded = expandedClusters.includes(cluster.clusterId);
+                return (
+                  <React.Fragment key={cluster.clusterId}>
+                    <tr className="hover:bg-slate-850/50 transition-colors">
+                      <td className="py-3 px-3 font-mono font-black text-emerald-400 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => toggleClusterExpanded(cluster.clusterId)}
+                          className="text-slate-400 hover:text-white text-[10px] font-bold"
+                        >
+                          {isExpanded ? '▼' : '▶'}
+                        </button>
+                        <span>{cluster.clusterId}</span>
+                        <span className="text-[10px] text-slate-500 font-normal">({cluster.reportCount})</span>
+                      </td>
+                      <td className="py-3 px-3 text-slate-200">{cluster.wasteCategories.join(', ')}</td>
+                      <td className="py-3 px-3">
+                        <span className="inline-flex items-center gap-1 font-bold text-amber-400">
+                          {cluster.priority}/100
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-slate-300 max-w-xs truncate">{cluster.location}</td>
+                      <td className="py-3 px-3">
+                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                          cluster.status === 'RESOLVED' ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' :
+                          cluster.status === 'ASSIGNED' ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/30' :
+                          'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                        }`}>
+                          {cluster.status}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 font-bold text-cyan-400">
+                        {cluster.assignedVehicleId || <span className="text-slate-500 font-normal">Unassigned Stop</span>}
+                      </td>
+                      <td className="py-3 px-3 text-right font-bold">
+                        {cluster.status === 'PENDING' || cluster.status === 'VERIFIED' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDispatchModal(cluster)}
+                            className="py-1.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] transition-all shadow-md shadow-emerald-500/10"
+                          >
+                            Recommend Vehicle
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDispatchModal(cluster)}
+                            className="py-1.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-[11px] transition-all border border-slate-700"
+                          >
+                            Re-assign Stop
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr className="bg-slate-950/60">
+                        <td colSpan={7} className="p-4 border-l-2 border-emerald-500/60">
+                          <div className="space-y-3 text-xs">
+                            <div className="font-bold text-slate-400 border-b border-slate-800 pb-1 flex justify-between">
+                              <span>Linked Citizen Complaints ({cluster.reports.length})</span>
+                              <span>Combined Est. Load: {cluster.estimatedWasteAmount} kg</span>
+                            </div>
+                            <div className="space-y-3.5 max-h-48 overflow-y-auto pr-1">
+                              {cluster.reports.map((r: any) => (
+                                <div key={r.reportId} className="flex justify-between items-start gap-4 text-slate-300">
+                                  <div>
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-mono font-black text-emerald-400">{r.reportId}</span>
+                                      <span className="text-slate-400">&bull; {r.citizenName || 'Citizen'}</span>
+                                      <span className="text-slate-400">&bull; {r.category}</span>
+                                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                                        r.severity === 'CRITICAL' ? 'bg-rose-500/20 text-rose-300' :
+                                        r.severity === 'HIGH' ? 'bg-amber-500/20 text-amber-300' :
+                                        'bg-slate-800 text-slate-400'
+                                      }`}>{r.severity}</span>
+                                    </div>
+                                    <p className="text-slate-400 mt-1 italic">&quot;{r.description}&quot;</p>
+                                  </div>
+                                  <div className="text-right shrink-0">
+                                    <span className="text-slate-200 font-semibold block">{r.estimatedWasteAmount} kg</span>
+                                    <span className="text-slate-500 text-[10px] block">{new Date(r.reportedAt).toLocaleTimeString()}</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
                     )}
-                  </td>
-                </tr>
-              ))}
+                  </React.Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </div>
 
       {/* Vehicle Recommendation & Dispatch Modal */}
-      {selectedReportForDispatch && (
+      {selectedClusterForDispatch && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in">
           <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-xl w-full p-6 sm:p-7 shadow-2xl space-y-5 relative">
             
@@ -562,25 +721,26 @@ export const AdminDashboard: React.FC = () => {
                   Intelligent Dispatch Engine
                 </span>
                 <h3 className="text-xl font-extrabold text-white font-heading">
-                  Assign Vehicle to #{selectedReportForDispatch.reportId}
+                  Assign Stop Stop #{selectedClusterForDispatch.clusterId}
                 </h3>
               </div>
               <button
-                onClick={() => setSelectedReportForDispatch(null)}
+                onClick={() => setSelectedClusterForDispatch(null)}
                 className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Report Details summary */}
+            {/* Stop Details summary */}
             <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-1.5 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-white">{selectedReportForDispatch.category} Waste ({selectedReportForDispatch.severity})</span>
-                <span className="text-amber-400 font-bold">Priority: {selectedReportForDispatch.priorityScore}/100</span>
+                <span className="font-bold text-white">Cluster {selectedClusterForDispatch.clusterId} ({selectedClusterForDispatch.reportCount} Reports)</span>
+                <span className="text-amber-400 font-bold">Highest Priority: {selectedClusterForDispatch.priority}/100</span>
               </div>
-              <p className="text-slate-300 text-[11px]">{selectedReportForDispatch.description}</p>
-              <p className="text-slate-400 text-[11px] pt-1">📍 {selectedReportForDispatch.address}</p>
+              <p className="text-slate-300 text-[11px]">Categories: {selectedClusterForDispatch.wasteCategories.join(', ')}</p>
+              <p className="text-slate-300 font-semibold text-[11px]">Combined Load: {selectedClusterForDispatch.estimatedWasteAmount} kg</p>
+              <p className="text-slate-400 text-[11px] pt-1">📍 {selectedClusterForDispatch.location}</p>
             </div>
 
             {/* AI Recommendation Result Box */}
@@ -715,7 +875,7 @@ export const AdminDashboard: React.FC = () => {
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => setSelectedReportForDispatch(null)}
+                onClick={() => setSelectedClusterForDispatch(null)}
                 className="py-2.5 px-4 rounded-xl font-bold text-xs bg-slate-800 hover:bg-slate-750 text-slate-300 transition-colors"
               >
                 Cancel
